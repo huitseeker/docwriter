@@ -43,6 +43,15 @@ A critique pass asks the main agent to run one reviewer. Every comment and revie
 
 ## Check a provider change
 
+To check custom providers end to end without a real account, point the smoke script at any OpenAI- or Anthropic-compatible endpoint, including a mock one running locally:
+
+```sh
+SMOKE_BASE_URL=http://127.0.0.1:4599/v1 SMOKE_MODEL_ID=smoke-model \
+SMOKE_API_KEY=your-key node scripts/smoke-custom-provider.mjs
+```
+
+The script starts the app on a scratch workspace, declares the endpoint in `.docwriter/pi/models.json`, and checks that the picker lists the model, a chat render streams a reply, an unresolvable id reports an error, and an edit to `models.json` refreshes the picker without a restart. The key is passed through an environment variable, so it is never written to the scratch workspace. You can also copy a provider entry verbatim from an existing pi `models.json` by setting `SMOKE_PROVIDER_FILE` and `SMOKE_MODEL_ID`; the source file is only read, and any literal API key in it is passed through an environment variable instead of being copied.
+
 Run `npm run check` and `npm run build`. Then run the smoke test for the provider you changed:
 
 ```sh

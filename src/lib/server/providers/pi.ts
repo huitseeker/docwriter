@@ -136,6 +136,65 @@ function resolvePiModel(provider: string, modelId: string) {
 	return undefined;
 }
 
+/** Split a selected Pi model id at the FIRST slash only: the remainder is
+ * the model id, which may itself contain slashes (e.g.
+ * together/moonshotai/Kimi-K2.6 is the `together` provider serving model
+ * `moonshotai/Kimi-K2.6`). A bare id means the `anthropic` provider. */
+export function splitPiModelId(model: string): { provider: string; modelId: string } {
+	const slash = model.indexOf('/');
+	if (slash === -1) return { provider: 'anthropic', modelId: model };
+	return { provider: model.slice(0, slash), modelId: model.slice(slash + 1) };
+}
+
+/** Resolve a selected model id through the workspace registry first, then
+ * the deprecated static catalog as a fallback. The registry merges pi-ai's
+ * built-in catalog with custom providers from
+ * <workspace>/.docwriter/pi/models.json, so custom models resolve here and
+ * ids the catalog has not caught up with (e.g. Together's GLM-5.2) still
+ * resolve through the fallback. Returns undefined when neither source knows
+ * the id, so the caller can fail loudly instead of silently rendering with
+ * the default model. */
+export function resolveSelectedPiModel(
+	model: string,
+	registry: { find(provider: string, modelId: string): any },
+	staticFallback: (provider: string, modelId: string) => any
+): any | undefined {
+	const { provider, modelId } = splitPiModelId(model);
+	const viaRegistry = registry.find(provider, modelId);
+	if (viaRegistry?.id) return viaRegistry;
+	try {
+		return staticFallback(provider, modelId) ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** Merge registry-available models into the curated fallback list for the
+ * picker. Registry ids must carry their provider prefix (e.g.
+ * mocklab/smoke-model): splitPiModelId() at request time splits on the
+ * first slash, and a bare id would be misread as an anthropic model. */
+export function mergePiModelOptions(
+	fallback: ProviderModelOption[],
+	available:
+		| Array<{ provider?: string; id?: string; name?: string; label?: string }>
+		| null
+		| undefined
+): ProviderModelOption[] {
+	const models = [...fallback];
+	const seen = new Set(models.map((model) => model.id));
+	for (const m of available ?? []) {
+		const id = m.provider ? `${m.provider}/${m.id}` : (m.id || m.name || '');
+		if (!id || seen.has(id)) continue;
+		seen.add(id);
+		models.push({
+			id,
+			label: m.label || m.name || m.id || id,
+			provider: 'pi' as const
+		});
+	}
+	return models;
+}
+
 export class PiProvider implements AgentProvider {
 	readonly id = 'pi' as const;
 
@@ -183,19 +242,21 @@ export class PiProvider implements AgentProvider {
 		};
 
 		if (options.model) {
-			try {
-				// Split at the FIRST slash only: the remainder is the model id,
-				// which may itself contain slashes (e.g. together/moonshotai/Kimi-K2.6
-				// is the `together` provider serving model `moonshotai/Kimi-K2.6`).
-				const slash = options.model.indexOf('/');
-				const [provider, modelId] =
-					slash === -1
-						? ['anthropic', options.model]
-						: [options.model.slice(0, slash), options.model.slice(slash + 1)];
-				const resolved = resolvePiModel(provider, modelId);
-				if (resolved?.id) sessionOpts.model = resolved;
-			} catch {
-				// Fall through to default model
+			// Registry first: it combines pi-ai's built-in catalog with custom
+			// providers from <workspace>/.docwriter/pi/models.json, which the
+			// deprecated static catalog cannot see. Failing loudly here beats the
+			// old behavior of silently rendering with the default model. Note:
+			// pi 1.x makes ModelRegistry.refresh() async; await it after
+			// upgrading the pinned SDK.
+			const resolved = resolveSelectedPiModel(options.model, modelRegistry, resolvePiModel);
+			if (resolved?.id) {
+				sessionOpts.model = resolved;
+			} else {
+				const loadError = modelRegistry.getError();
+				throw new Error(
+					`Pi model not found: ${options.model}. Add it to .docwriter/pi/models.json under its provider, or pick another model.` +
+						(loadError ? `\n${loadError}` : '')
+				);
 			}
 		}
 
@@ -325,26 +386,19 @@ export class PiProvider implements AgentProvider {
 	}
 
 	async listModels(): Promise<ProviderModelOption[]> {
-		const models = [...FALLBACK_MODELS];
-		const seen = new Set(models.map((model) => model.id));
 		try {
 			await loadSdk();
-			const authStorage = AuthStorage.create();
-			const registry = ModelRegistry.create(authStorage);
+			// Same auth.json and models.json as query(): the picker must list
+			// exactly what the request-time registry can resolve, including
+			// custom providers from <workspace>/.docwriter/pi/models.json.
+			const piDir = join(getEffectiveDocwriterDir(), 'pi');
+			const authStorage = AuthStorage.create(join(piDir, 'auth.json'));
+			const registry = ModelRegistry.create(authStorage, join(piDir, 'models.json'));
 			const available = await registry.getAvailable();
-			for (const m of available ?? []) {
-				const id = m.id || m.name;
-				if (!id || seen.has(id)) continue;
-				seen.add(id);
-				models.push({
-					id,
-					label: m.label || m.name || m.id,
-					provider: 'pi' as const
-				});
-			}
+			return mergePiModelOptions(FALLBACK_MODELS, available);
 		} catch {
 			// Keep the curated defaults.
+			return [...FALLBACK_MODELS];
 		}
-		return models;
 	}
 }

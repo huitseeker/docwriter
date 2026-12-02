@@ -59,6 +59,42 @@ Cursor uses `CURSOR_API_KEY`. Session recovery differs from provider to provider
 
 Pi can use provider keys such as `TOGETHER_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`, depending on the selected model.
 
+### Add a custom provider to Pi
+
+When the model you want is not in the built-in list, add it yourself. Create a file named `models.json` inside the `.docwriter/pi` folder of your workspace. The folder may not exist yet; create it.
+
+```json
+{
+	"$schema": "https://pi.dev/schemas/models.schema.json",
+	"providers": {
+		"my-gateway": {
+			"baseUrl": "https://your-service-endpoint/v1",
+			"api": "openai-completions",
+			"apiKey": "$MY_GATEWAY_API_KEY",
+			"models": [
+				{
+					"id": "the-model-id-your-service-publishes",
+					"name": "The model name",
+					"reasoning": true,
+					"input": ["text"],
+					"cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+					"contextWindow": 256000,
+					"maxTokens": 8192
+				}
+			]
+		}
+	}
+}
+```
+
+Replace `my-gateway` with a name you choose for the provider, and replace `baseUrl` and `id` with the endpoint and model identifier your service publishes. The `api` field names the protocol the endpoint speaks. Use `openai-completions` for an OpenAI-compatible endpoint. Use `anthropic-messages` for an Anthropic-compatible endpoint. This works for subscription gateways such as Aperture, hosted services, and local servers such as Ollama, LM Studio, or vLLM. For example, a Kimi model served through an Aperture subscription uses this same shape: set `baseUrl` to the endpoint Aperture gives you, set `id` to the model identifier Aperture publishes, and store your Aperture key in the environment variable named in `apiKey`.
+
+The `apiKey` value `$MY_GATEWAY_API_KEY` reads an environment variable with that name at request time. Add the key under **Settings**, then **API keys**, or set it in the environment where the DocWriter server starts. The settings panel writes to `~/.docwriter/keys.env`, and the server reads that file at startup, so restart the server after you add or change a key.
+
+Open the model pill again after you save `models.json`. The models from the file appear without a restart. When a model you select cannot be resolved, DocWriter reports an error and names the model; it does not silently fall back to the default model.
+
+Some OpenAI-compatible services reject request fields that the model library sends. If a request fails with a 400 error right after you connect, check the request fields the service supports. You can also check the known issue in the pi repository, earendil-works/pi issue 9508.
+
 ## Choose a model the account can use
 
 The model list can include models that are not enabled for every account. If a request returns a model error, choose another model from the same provider and send the test request below again.

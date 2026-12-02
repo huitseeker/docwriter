@@ -1,7 +1,10 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
 import { getProvider, listAllModels } from '$lib/server/providers';
 import type { ProviderId } from '$lib/server/providers/types';
+import { getEffectiveDocwriterDir } from '$lib/server/document-files';
 import { DEFAULT_CLAUDE_MODEL_PREFIX, pickDefaultClaudeModel } from '$lib/shared/claude-models';
 
 export type ModelOption = { id: string; label: string; provider?: string };
@@ -12,10 +15,27 @@ function defaultModelFor(models: ModelOption[]): string {
 	return pickDefaultClaudeModel(models.map((m) => m.id));
 }
 
+/** Cache key for a model list. When the list includes Pi models, the mtime
+ * of <workspace>/.docwriter/pi/models.json is part of the key, so editing
+ * that file (custom providers) refreshes the picker without a server
+ * restart. Changed keys in ~/.docwriter/keys.env still need a restart. */
+function modelsCacheKey(providerParam: string | null, allProviders: boolean): string {
+	const includesPi = allProviders || providerParam === 'pi';
+	let suffix = '';
+	if (includesPi) {
+		try {
+			suffix = `:${statSync(join(getEffectiveDocwriterDir(), 'pi', 'models.json')).mtimeMs}`;
+		} catch {
+			suffix = ':0';
+		}
+	}
+	return (allProviders ? '__all__' : providerParam || 'claude') + suffix;
+}
+
 export const GET: RequestHandler = async ({ url }) => {
 	const providerParam = url.searchParams.get('provider');
 	const allProviders = url.searchParams.get('all') === 'true';
-	const cacheKey = allProviders ? '__all__' : (providerParam || 'claude');
+	const cacheKey = modelsCacheKey(providerParam, allProviders);
 
 	if (cache.has(cacheKey)) return json(cache.get(cacheKey));
 
